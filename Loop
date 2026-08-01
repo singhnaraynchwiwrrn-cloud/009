@@ -1,0 +1,144 @@
+local players = game:GetService("Players")
+local localPlayer = players.LocalPlayer
+local camera = workspace.CurrentCamera
+local runService = game:GetService("RunService")
+local userInputService = game:GetService("UserInputService")
+
+-- กำหนดขนาดรัศมี FOV สำหรับการค้นหาเป้าหมาย
+local FOV_RADIUS = 100
+
+-- ตั้งค่าระบบบิน
+local FLY_KEY = Enum.KeyCode.F
+local FLY_SPEED = 50
+local isFlying = false
+local bodyVelocity = nil
+local bodyGyro = nil
+
+-- 1. ฟังก์ชันเปิด/ปิดระบบบิน (Fly System)
+local function ToggleFly()
+    local character = localPlayer.Character
+    if not character then return end
+    
+    local rootPart = character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character:FindFirstChild("Humanoid")
+    if not rootPart or not humanoid then return end
+
+    isFlying = not isFlying
+
+    if isFlying then
+        -- สร้าง BodyGyro ควบคุมการหัน
+        bodyGyro = Instance.new("BodyGyro")
+        bodyGyro.P = 9e4
+        bodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+        bodyGyro.CFrame = rootPart.CFrame
+        bodyGyro.Parent = rootPart
+
+        -- สร้าง BodyVelocity ควบคุมความเร็วและการเคลื่อนที่
+        bodyVelocity = Instance.new("BodyVelocity")
+        bodyVelocity.Velocity = Vector3.zero
+        bodyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+        bodyVelocity.Parent = rootPart
+
+        humanoid.PlatformStand = true
+    else
+        if bodyGyro then bodyGyro:Destroy() end
+        if bodyVelocity then bodyVelocity:Destroy() end
+        humanoid.PlatformStand = false
+    end
+end
+
+-- รับการกดปุ่ม F เพื่อสลับบิน/เลิกบิน
+userInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == FLY_KEY then
+        ToggleFly()
+    end
+end)
+
+-- ควบคุมทิศทางการบินในทุกๆ Frame
+runService.RenderStepped:Connect(function()
+    if isFlying and bodyVelocity and bodyGyro and localPlayer.Character then
+        local rootPart = localPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if not rootPart then return end
+
+        local moveDir = Vector3.zero
+        
+        -- คำนวณทิศทางการเคลื่อนที่ตามปุ่มที่กด
+        if userInputService:IsKeyDown(Enum.KeyCode.W) then
+            moveDir = moveDir + camera.CFrame.LookVector
+        end
+        if userInputService:IsKeyDown(Enum.KeyCode.S) then
+            moveDir = moveDir - camera.CFrame.LookVector
+        end
+        if userInputService:IsKeyDown(Enum.KeyCode.A) then
+            moveDir = moveDir - camera.CFrame.RightVector
+        end
+        if userInputService:IsKeyDown(Enum.KeyCode.D) then
+            moveDir = moveDir + camera.CFrame.RightVector
+        end
+        if userInputService:IsKeyDown(Enum.KeyCode.Space) then
+            moveDir = moveDir + Vector3.new(0, 1, 0)
+        end
+        if userInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+            moveDir = moveDir - Vector3.new(0, 1, 0)
+        end
+
+        bodyGyro.CFrame = camera.CFrame
+        bodyVelocity.Velocity = moveDir * FLY_SPEED
+    end
+end)
+
+-- 2. ฟังก์ชันตรวจสอบว่าเป้าหมายมองเห็นได้หรือโดนสิ่งกีดขวาง (Raycast Function)
+local function IsVisibleThroughWall(targetPart)
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+    
+    local ignoreList = { localPlayer.Character }
+    
+    if workspace:FindFirstChild("Map") then
+        table.insert(ignoreList, workspace.Map)
+    end
+    
+    raycastParams.FilterDescendantsInstances = ignoreList
+
+    local origin = camera.CFrame.Position
+    local direction = (targetPart.Position - origin)
+    local result = workspace:Raycast(origin, direction, raycastParams)
+
+    if not result or result.Instance:IsDescendantOf(targetPart.Parent) then
+        return true
+    end
+    return false
+end
+
+-- 3. ฟังก์ชันค้นหาเป้าหมายที่อยู่ในขอบเขต FOV
+local function GetClosestTargetInFOV()
+    local closestTarget = nil
+    local shortestDistance = FOV_RADIUS
+
+    for _, player in pairs(players:GetPlayers()) do
+        if player ~= localPlayer and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            local pos, onScreen = camera:WorldToViewportPoint(player.Character.HumanoidRootPart.Position)
+            
+            if onScreen then
+                local centerPos = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+                local targetPos = Vector2.new(pos.X, pos.Y)
+                local distance = (centerPos - targetPos).Magnitude
+
+                if distance < shortestDistance then
+                    shortestDistance = distance
+                    closestTarget = player
+                end
+            end
+        end
+    end
+    return closestTarget
+end
+
+-- 4. ฟังก์ชันการล็อกเป้า (Aimlock)
+runService.RenderStepped:Connect(function()
+    local target = GetClosestTargetInFOV()
+    if target and target.Character and target.Character:FindFirstChild("Head") then
+        camera.CFrame = CFrame.new(camera.CFrame.Position, target.Character.Head.Position)
+    end
+end)
